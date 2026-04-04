@@ -1,0 +1,33 @@
+name: 'SolFoundry Bounty'
+
+on:
+  issues:
+    types: [labeled]
+
+permissions:
+  issues: read
+  contents: read
+  id-token: write
+
+jobs:
+  post-bounty:
+    runs-on: ubuntu-latest
+    if: |
+      github.event.label.name == github.event.repository.name != 'solfoundry' ||
+      contains(fromJson('["bounty", "solfoundry-bounty"]'), github.event.label.name)
+    steps:
+      - name: 'Post Bounty to SolFoundry'
+        uses: solfoundry/solfoundry-github-action@v1
+        with:
+          github-token: ${{ secrets.GITHUB_TOKEN }}
+          solfoundry-api-key: ${{ secrets.SOLFOUNDRY_API_KEY }}
+          bounty-label: 'bounty'
+          reward-amount: '100000'
+          reward-tiers: >
+            {
+              "bounty-easy": 50000,
+              "bounty-medium": 100000,
+              "bounty-hard": 250000,
+              "bounty-expert": 500000
+            }
+          ignore-users: 'bot,github-actions[bot]'
