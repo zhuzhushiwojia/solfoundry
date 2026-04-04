@@ -1,0 +1,139 @@
+name: 'SolFoundry Bounty Poster'
+description: 'Automatically post GitHub issues as SolFoundry bounties when labeled'
+author: 'SolFoundry'
+branding:
+  icon: 'award'
+  color: 'purple'
+
+inputs:
+  github-token:
+    description: 'GitHub token for API access'
+    required: true
+    default: '${{ github.token }}'
+  solfoundry-api-key:
+    description: 'SolFoundry API key'
+    required: true
+  bounty-label:
+    description: 'Label that triggers bounty creation'
+    required: false
+    default: 'bounty'
+  reward-amount:
+    description: 'Default reward amount in FNDRY tokens'
+    required: false
+    default: '100000'
+  reward-tiers:
+    description: 'JSON map of labels to reward amounts'
+    required: false
+    default: '{}'
+  ignore-users:
+    description: 'Comma-separated list of users to ignore'
+    required: false
+    default: ''
+
+runs:
+  using: 'composite'
+  steps:
+    - name: 'Post Bounty to SolFoundry'
+      shell: bash
+      env:
+        INPUT_GITHUB_TOKEN: ${{ inputs.github-token }}
+        INPUT_SOLFOUNDRY_API_KEY: ${{ inputs.solfoundry-api-key }}
+        INPUT_BOUNTY_LABEL: ${{ inputs.bounty-label }}
+        INPUT_REWARD_AMOUNT: ${{ inputs.reward-amount }}
+        INPUT_REWARD_TIERS: ${{ inputs.reward-tiers }}
+        INPUT_IGNORE_USERS: ${{ inputs.ignore-users }}
+        ISSUE_TITLE: ${{ github.event.issue.title }}
+        ISSUE_BODY: ${{ github.event.issue.body }}
+        ISSUE_NUMBER: ${{ github.event.issue.number }}
+        ISSUE_URL: ${{ github.event.issue.html_url }}
+        REPO_FULL_NAME: ${{ github.repository }}
+      run: |
+        # SolFoundry Bounty Poster Action
+        # This script posts labeled issues as bounties to SolFoundry
+
+        set -e
+
+        # Parse reward tiers
+        REWARD_TIERS="${INPUT_REWARD_TIERS}"
+        if [ -z "$REWARD_TIERS" ]; then
+          REWARD_TIERS="{}"
+        fi
+
+        # Get issue labels
+        LABELS=$(echo '${{ toJson(github.event.issue.labels) }}' | jq -r '.[] | .name' 2>/dev/null || echo "")
+        
+        # Check if bounty label is present
+        if ! echo "$LABELS" | grep -q "^${INPUT_BOUNTY_LABEL}$"; then
+          echo "Bounty label '${INPUT_BOUNTY_LABEL}' not found. Skipping."
+          exit 0
+        fi
+
+        # Determine reward amount based on labels
+        REWARD="${INPUT_REWARD_AMOUNT}"
+        for label in $LABELS; do
+          tier_reward=$(echo "$REWARD_TIERS" | jq -r ".[\"$label\"] // empty")
+          if [ -n "$tier_reward" ]; then
+            REWARD="$tier_reward"
+            break
+          fi
+        done
+
+        # Check if issue author should be ignored
+        ISSUE_AUTHOR=$(echo '${{ github.event.issue.user.login }}' | tr -d '"')
+        if [ -n "$INPUT_IGNORE_USERS" ]; then
+          if echo "$INPUT_IGNORE_USERS" | grep -q "$ISSUE_AUTHOR"; then
+            echo "Issue author '$ISSUE_AUTHOR' is in ignore list. Skipping."
+            exit 0
+          fi
+        fi
+
+        # Prepare bounty data
+        PAYLOAD=$(cat <<EOF
+        {
+          "title": "${ISSUE_TITLE}",
+          "description": "${ISSUE_BODY}",
+          "source_url": "${ISSUE_URL}",
+          "repo": "${REPO_FULL_NAME}",
+          "issue_number": ${ISSUE_NUMBER},
+          "reward_amount": ${REWARD},
+          "labels": $(echo '${{ toJson(github.event.issue.labels) }}' | jq -c '[.[] | .name]')
+        }
+        EOF
+        )
+
+        # Post to SolFoundry API
+        echo "Posting bounty to SolFoundry..."
+        echo "Title: ${ISSUE_TITLE}"
+        echo "Reward: ${REWARD} FNDRY"
+        
+        RESPONSE=$(curl -s -w "%{http_code}" -X POST "https://api.solfoundry.xyz/v1/bounties" \
+          -H "Content-Type: application/json" \
+          -H "Authorization: Bearer ${INPUT_SOLFOUNDRY_API_KEY}" \
+          -d "$PAYLOAD" 2>/dev/null || echo "000")
+
+        HTTP_CODE="${RESPONSE: -3}"
+        BODY="${RESPONSE:0:${#RESPONSE}-3}"
+
+        if [ "$HTTP_CODE" = "200" ] || [ "$HTTP_CODE" = "201" ]; then
+          BOUNTY_ID=$(echo "$BODY" | jq -r '.id // "unknown"')
+          echo "✓ Bounty posted successfully! ID: $BOUNTY_ID"
+          
+          # Add comment to the issue
+          COMMENT_BODY="🔷 This issue has been posted as a SolFoundry bounty!
+
+**Reward:** ${REWARD} FNDRY
+**Bounty ID:** ${BOUNDY_ID:-N/A}
+
+The SolFoundry team will review and approve this bounty shortly."
+          
+          curl -s -X POST "https://api.github.com/repos/${REPO_FULL_NAME}/issues/${ISSUE_NUMBER}/comments" \
+            -H "Authorization: token ${INPUT_GITHUB_TOKEN}" \
+            -H "Content-Type: application/json" \
+            -d "{\"body\": \"$COMMENT_BODY\"}"
+          
+          echo "✓ Added bounty comment to issue"
+        else
+          echo "✗ Failed to post bounty. HTTP: $HTTP_CODE"
+          echo "Response: $BODY"
+          exit 1
+        fi
